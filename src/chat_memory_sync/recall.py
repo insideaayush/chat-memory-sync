@@ -214,7 +214,7 @@ def main(argv=None):
     ap.add_argument("query", nargs="?", default="", help="search terms")
     ap.add_argument("--project", help="project to scope to (default: infer from CWD)")
     ap.add_argument("--all", action="store_true", help="search all projects")
-    ap.add_argument("--harness", help="cursor|cursor-agent|claude-code|opencode|pi|codex|gemini")
+    ap.add_argument("--harness", help="cursor|cursor-agent|claude-code|opencode|pi|codex|gemini|vscode")
     ap.add_argument("--since", help="YYYY-MM or YYYY-MM-DD lower bound")
     ap.add_argument("-k", type=int, default=8, help="max results (default 8)")
     ap.add_argument("--full", action="store_true", help="print file paths only")

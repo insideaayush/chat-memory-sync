@@ -8,7 +8,7 @@ agents a `recall` command to look up relevant past chats — so an assistant wor
 feature can learn from what you discussed about it in a *different* tool weeks ago.
 
 - **Many harnesses** → one place: Cursor, Cursor Agent CLI, Claude Code, OpenCode, Pi,
-  Codex, Gemini CLI. (Antigravity is stubbed — opaque local store.)
+  Codex, Gemini CLI, VS Code (Copilot). (Antigravity is stubbed — opaque local store.)
 - **Project-organized** so memory is scoped to the repo you're in. A *project* is a
   **git repository** (identified by its remote name), so clones, worktrees and
   sub-directories of the same repo all group together — works on any machine layout.
@@ -173,8 +173,9 @@ Legend: ✅ supported · 🧪 partial · 🔜 stub/planned · ❓ wanted (help u
 | Pi | ✅ | `~/.pi/agent/sessions/<enc>/<ts>_<id>.jsonl` | |
 | Codex | ✅ | `~/.codex/sessions/**/rollout-*.jsonl` (+ `archived_sessions/`) | |
 | Gemini CLI | 🧪 | `~/.gemini/tmp/<key>/checkpoint-*.json` (+ `logs.json`) | full via checkpoints; else prompts only |
+| VS Code | ✅ | `~/.copilot/session-state/<id>/events.jsonl` + `…/Code/User/**/chatSessions/*` | Copilot agent sessions and panel chats |
 | Antigravity | 🔜 | opaque protobuf LevelDB (`shared_proto_db`) | needs a decoder |
-| Windsurf, Aider, Cline, Continue, Zed, Copilot Chat, … | ❓ | — | [request](../../issues/new?template=harness_request.md) or PR |
+| Windsurf, Aider, Cline, Continue, Zed, … | ❓ | — | [request](../../issues/new?template=harness_request.md) or PR |
 
 Can't track every tool in the world — **adapters are community-driven**. Adding one is
 usually a single function; see **[CONTRIBUTING.md](CONTRIBUTING.md)** and the

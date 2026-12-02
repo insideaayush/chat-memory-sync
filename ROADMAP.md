@@ -11,7 +11,8 @@ propose something. Ordering is rough priority, not a commitment.
 - [ ] **Cline / Roo Code** (VS Code) — task history in global/workspace storage.
 - [ ] **Continue.dev** — `~/.continue/sessions/`.
 - [ ] **Zed** — assistant/agent threads.
-- [ ] **GitHub Copilot Chat** — VS Code chat session JSON.
+- [x] **GitHub Copilot Chat (VS Code)** — agent transcripts in
+      `~/.copilot/session-state/<id>/events.jsonl`, plus panel `chatSessions` JSONL.
 - [ ] **Amp**, **Goose**, **Cody**, **Windmill**, … — PRs welcome.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-harness) for the adapter contract.

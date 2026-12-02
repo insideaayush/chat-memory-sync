@@ -3,7 +3,7 @@
 chat-memory sync: export chats from multiple AI coding harnesses into one
 project-organized Markdown memory bank.
 
-Harnesses: cursor, cursor-agent, claude-code, opencode, pi, codex, gemini.
+Harnesses: cursor, cursor-agent, claude-code, opencode, pi, codex, gemini, vscode.
 
 Each chat -> <data_dir>/projects/<project>/<harness>/<date>_<client>_<slug>_<id8>.md
 with YAML frontmatter. Per-project and global INDEX.md are regenerated. Idempotent:
@@ -843,6 +843,514 @@ def cursor_agent_chats():
                "source_path": cwd, "title": title, "created": created,
                "updated": updated, "models": set(), "messages": messages}
 
+# ---------------------------------------------------------------- VS CODE ----
+
+def vscode_user_dirs():
+    """User data dirs for VS Code and the common forks (stable, Insiders, Codium)."""
+    names = ["Code", "Code - Insiders", "VSCodium", "Code - OSS"]
+    system = platform.system()
+    if system == "Darwin":
+        base = os.path.join(HOME, "Library", "Application Support")
+        roots = [os.path.join(base, n, "User") for n in names]
+    elif system == "Windows":
+        appdata = os.environ.get("APPDATA", os.path.join(HOME, "AppData", "Roaming"))
+        roots = [os.path.join(appdata, n, "User") for n in names]
+    else:
+        conf = os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))
+        roots = [os.path.join(conf, n, "User") for n in names]
+    return [p for p in roots if os.path.isdir(p)]
+
+def _uri_path(uri):
+    if not uri or not isinstance(uri, str):
+        return ""
+    if not uri.startswith("file:"):
+        return uri
+    try:
+        from urllib.parse import unquote, urlparse
+        path = unquote(urlparse(uri).path or "")
+    except Exception:
+        path = uri.replace("file://", "")
+    if platform.system() == "Windows" and len(path) > 2 and path[0] == "/" and path[2] == ":":
+        path = path[1:]
+    return path
+
+def _vscode_project(path):
+    """Workspaceless Copilot sessions record cwd under ~/.copilot/chats/<id>, which
+    is not a repo. Bucket those as unknown instead of a uuid folder name."""
+    norm = (path or "").replace("\\", "/")
+    if "/.copilot/" in norm:
+        return "_unknown"
+    return canonical_project(path)
+
+def _as_text(v):
+    if v is None:
+        return ""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, (dict, list)):
+        try:
+            return json.dumps(v, ensure_ascii=False)
+        except Exception:
+            return str(v)
+    return str(v)
+
+def _model_name(m):
+    if not isinstance(m, str):
+        return ""
+    m = m.strip()
+    if not m or m == "auto" or m.endswith("/auto"):
+        return ""
+    return m
+
+def _md_value(v):
+    if isinstance(v, str):
+        return v
+    if isinstance(v, dict):
+        for key in ("value", "text"):
+            if isinstance(v.get(key), str):
+                return v[key]
+    return ""
+
+def _read_flat_yaml(path):
+    """Top-level `key: value` lines only. Copilot's workspace.yaml is that flat."""
+    meta = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not line.strip() or line[0] in " \t#-" or ":" not in line:
+                    continue
+                k, v = line.split(":", 1)
+                meta[k.strip()] = v.strip().strip("'\"")
+    except Exception:
+        return {}
+    return meta
+
+def _jsonl_parent(root, keys):
+    cur = root
+    for k in keys[:-1]:
+        if isinstance(cur, list):
+            if not isinstance(k, int) or k < 0 or k >= len(cur):
+                return None, None
+            cur = cur[k]
+        elif isinstance(cur, dict):
+            if k not in cur:
+                return None, None
+            cur = cur[k]
+        else:
+            return None, None
+    if not keys:
+        return None, None
+    return cur, keys[-1]
+
+def _jsonl_assign(parent, key, value, delete=False):
+    if isinstance(parent, list):
+        if not isinstance(key, int) or key < 0:
+            return
+        while len(parent) <= key:
+            parent.append(None)
+        if delete:
+            parent[key] = None
+        else:
+            parent[key] = value
+    elif isinstance(parent, dict):
+        if delete:
+            parent.pop(key, None)
+        else:
+            parent[key] = value
+
+def _apply_session_entry(root, rec):
+    """Replay one VS Code chat-session JSONL entry (kind 0 snapshot, 1 set, 2 push, 3 delete)."""
+    kind = rec.get("kind")
+    if kind == 0 and isinstance(rec.get("v"), dict):
+        return rec["v"]
+    if not isinstance(root, (dict, list)):
+        return root
+    keys = rec.get("k")
+    if not isinstance(keys, list) or not keys:
+        return root
+    try:
+        parent, last = _jsonl_parent(root, keys)
+        if parent is None:
+            return root
+        if kind == 1:
+            _jsonl_assign(parent, last, rec.get("v"))
+        elif kind == 3:
+            _jsonl_assign(parent, last, None, delete=True)
+        elif kind == 2:
+            if isinstance(parent, dict):
+                arr = parent.get(last)
+            elif isinstance(parent, list) and isinstance(last, int) and 0 <= last < len(parent):
+                arr = parent[last]
+            else:
+                arr = None
+            if not isinstance(arr, list):
+                arr = []
+            else:
+                arr = list(arr)
+            idx = rec.get("i")
+            if isinstance(idx, int) and idx >= 0:
+                arr = arr[:idx]
+            val = rec.get("v")
+            if isinstance(val, list):
+                arr.extend(val)
+            elif val is not None:
+                arr.append(val)
+            _jsonl_assign(parent, last, arr)
+    except Exception:
+        return root
+    return root
+
+def _load_session_file(path):
+    try:
+        if path.endswith(".jsonl"):
+            root = None
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    if "kind" in rec:
+                        root = _apply_session_entry(root, rec)
+                    elif root is None:
+                        root = rec
+            return root if isinstance(root, dict) else None
+        with open(path, encoding="utf-8", errors="replace") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+def _request_text(msg):
+    if isinstance(msg, str):
+        return msg.strip()
+    if not isinstance(msg, dict):
+        return ""
+    if isinstance(msg.get("text"), str) and msg["text"].strip():
+        return msg["text"].strip()
+    bits = []
+    for part in msg.get("parts") or []:
+        if isinstance(part, str) and part.strip():
+            bits.append(part.strip())
+        elif isinstance(part, dict):
+            t = _md_value(part)
+            if t.strip():
+                bits.append(t.strip())
+    return "\n".join(bits).strip()
+
+def _response_parts(response):
+    text, thinking, tools = [], [], []
+    if isinstance(response, str):
+        response = [response]
+    if not isinstance(response, list):
+        return "", "", []
+    for part in response:
+        if isinstance(part, str):
+            if part.strip():
+                text.append(part.strip())
+            continue
+        if not isinstance(part, dict):
+            continue
+        kind = part.get("kind") or ""
+        if kind == "thinking":
+            v = part.get("value") or part.get("text") or ""
+            if isinstance(v, str) and v.strip():
+                thinking.append(v.strip())
+            continue
+        if kind == "toolInvocationSerialized" or (kind and "tool" in kind.lower()):
+            name = part.get("toolId") or part.get("toolName") or part.get("name") or "tool"
+            args = part.get("toolSpecificData")
+            if args in (None, "", {}):
+                args = part.get("parameters") or part.get("arguments") or ""
+            if args in (None, "", {}):
+                args = _md_value(part.get("invocationMessage"))
+            res = part.get("resultDetails")
+            res_s = None
+            if isinstance(res, str) and res.strip():
+                res_s = res
+            elif isinstance(res, dict):
+                blob = json.dumps(res, ensure_ascii=False) if res else ""
+                if "base64Data" in blob[:300]:
+                    res_s = None
+                else:
+                    out = res.get("output") or res.get("content") or res.get("value") or res.get("text")
+                    res_s = _as_text(out).strip() or None
+            tools.append({"name": str(name), "args": args or "", "result": res_s})
+            continue
+        if kind in ("", "markdownContent", "markdown", "progressMessage"):
+            v = _md_value(part) or _md_value(part.get("content"))
+            if v.strip():
+                text.append(v.strip())
+    return "\n\n".join(text).strip(), "\n\n".join(thinking).strip(), tools
+
+def _workspace_folder(session_file):
+    parent = os.path.dirname(session_file)
+    if os.path.basename(parent) in ("chatSessions", "emptyWindowChatSessions", "transferredChatSessions"):
+        parent = os.path.dirname(parent)
+    wj = os.path.join(parent, "workspace.json")
+    if not os.path.isfile(wj):
+        return ""
+    try:
+        data = json.load(open(wj, encoding="utf-8", errors="replace"))
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    folder = data.get("folder") or ""
+    if not folder and isinstance(data.get("workspace"), str):
+        folder = data["workspace"]
+    path = _uri_path(folder)
+    if path.endswith(".code-workspace"):
+        path = os.path.dirname(path)
+    return path
+
+def _panel_messages(session):
+    messages, models = [], set()
+    title = session.get("customTitle") or session.get("title") or ""
+    created = toms(session.get("creationDate"))
+    updated = created
+    for req in session.get("requests") or []:
+        if not isinstance(req, dict):
+            continue
+        if req.get("isHidden") or req.get("hiddenFromTranscript"):
+            continue
+        ts = toms(req.get("timestamp"))
+        if ts > updated:
+            updated = ts
+        model = _model_name(req.get("modelId") or req.get("model") or "")
+        if model:
+            models.add(model)
+        user = _request_text(req.get("message"))
+        if user:
+            messages.append({"role": "user", "model": "", "thinking": "", "text": user, "tools": []})
+            if not title or title == "New Chat":
+                title = user.splitlines()[0][:80]
+        text, thinking, tools = _response_parts(req.get("response"))
+        if text or thinking or tools:
+            messages.append({"role": "assistant", "model": model, "thinking": thinking,
+                             "text": text, "tools": tools})
+    return messages, models, title, created, updated or created
+
+def _human_reply(resp):
+    if not isinstance(resp, dict):
+        return ""
+    content = resp.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, dict):
+        lines = []
+        for k, v in content.items():
+            if v is None or v == "":
+                continue
+            lines.append(f"{k}: {_as_text(v)}")
+        return "\n".join(lines).strip()
+    return ""
+
+def _events_to_messages(events):
+    """Copilot agent event log -> normalized messages. Tool results attach to the
+    assistant turn that requested them; ask-user replies become user messages."""
+    messages, models = [], set()
+    client_name = ""
+    cwd, created, updated = "", 0, 0
+    selected = ""
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        ts = toms(ev.get("timestamp"))
+        if ts:
+            updated = max(updated, ts)
+            created = created or ts
+        data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+        typ = ev.get("type")
+        if typ == "session.start":
+            ctx = data.get("context") if isinstance(data.get("context"), dict) else {}
+            cwd = cwd or ctx.get("gitRoot") or ctx.get("cwd") or ""
+            created = toms(data.get("startTime")) or created
+            selected = _model_name(data.get("selectedModel") or "")
+        elif typ == "system.message":
+            meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+            variables = meta.get("variables") if isinstance(meta.get("variables"), dict) else {}
+            trailer = variables.get("gitCommitTrailer") if isinstance(variables.get("gitCommitTrailer"), dict) else {}
+            client_name = client_name or trailer.get("clientName") or ""
+        elif typ == "user.message":
+            text = _as_text(data.get("content")).strip()
+            if text:
+                messages.append({"role": "user", "model": "", "thinking": "", "text": text, "tools": []})
+        elif typ == "assistant.message":
+            model = _model_name(data.get("model") or "")
+            if model:
+                models.add(model)
+            tools = []
+            for tr in data.get("toolRequests") or []:
+                if not isinstance(tr, dict):
+                    continue
+                tools.append({
+                    "name": tr.get("name") or "tool",
+                    "args": tr.get("arguments") if tr.get("arguments") is not None else "",
+                    "result": None,
+                    "_id": tr.get("toolCallId") or "",
+                })
+            messages.append({
+                "role": "assistant", "model": model,
+                "thinking": _as_text(data.get("reasoningText")).strip(),
+                "text": _as_text(data.get("content")).strip(),
+                "tools": tools,
+            })
+        elif typ == "tool.execution_start":
+            tid = data.get("toolCallId") or ""
+            host = _last_assistant(messages)
+            if host is None:
+                continue
+            if tid and any(t.get("_id") == tid for t in host["tools"]):
+                continue
+            host["tools"].append({
+                "name": data.get("toolName") or "tool",
+                "args": data.get("arguments") or "",
+                "result": None,
+                "_id": tid,
+            })
+        elif typ == "tool.execution_complete":
+            host = _last_assistant(messages)
+            if host is None:
+                continue
+            tid = data.get("toolCallId") or ""
+            res = data.get("result")
+            text = ""
+            if isinstance(res, dict):
+                text = _as_text(res.get("content") or res.get("detailedContent") or "")
+            elif res is not None:
+                text = _as_text(res)
+            for t in host["tools"]:
+                if tid and t.get("_id") == tid:
+                    t["result"] = text or None
+                    break
+        elif typ == "human_response.recorded":
+            text = _human_reply(data.get("response") or {})
+            if text:
+                messages.append({"role": "user", "model": "", "thinking": "", "text": text, "tools": []})
+    if selected:
+        models.add(selected)
+    for m in messages:
+        for t in m.get("tools") or []:
+            t.pop("_id", None)
+        if m["role"] == "assistant" and not (m["text"] or m["thinking"] or m["tools"]):
+            m["_drop"] = True
+    messages = [m for m in messages if not m.get("_drop")]
+    return messages, models, client_name, cwd, created, updated
+
+def _last_assistant(messages):
+    for m in reversed(messages):
+        if m.get("role") == "assistant":
+            return m
+    return None
+
+def _copilot_agent_chats(seen):
+    root = os.path.join(HOME, ".copilot", "session-state")
+    if not os.path.isdir(root):
+        return
+    for d in sorted(glob.glob(os.path.join(root, "*"))):
+        if not os.path.isdir(d) or os.path.basename(d).startswith("."):
+            continue
+        evp = os.path.join(d, "events.jsonl")
+        if not os.path.isfile(evp):
+            continue
+        try:
+            meta = _read_flat_yaml(os.path.join(d, "workspace.yaml"))
+            events = []
+            with open(evp, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        events.append(json.loads(line))
+                    except Exception:
+                        continue
+            messages, models, client_name, cwd, created, updated = _events_to_messages(events)
+            client_name = meta.get("client_name") or meta.get("last_client_name") or client_name
+            if "vscode" not in (client_name or "").lower():
+                continue
+            if not messages:
+                continue
+            sid = meta.get("id") or os.path.basename(d)
+            if sid in seen:
+                continue
+            seen.add(sid)
+            src = meta.get("git_root") or meta.get("cwd") or cwd or ""
+            src = _uri_path(src) if src.startswith("file:") else src
+            title = meta.get("name") or ""
+            if not title or title == "New Chat":
+                for m in messages:
+                    if m["role"] == "user" and m["text"].strip():
+                        title = m["text"].strip().splitlines()[0][:80]
+                        break
+            created = toms(meta.get("created_at")) or created
+            updated = max(updated, toms(meta.get("updated_at"))) or created
+            yield {"harness": "vscode", "id": sid, "project": _vscode_project(src),
+                   "source_path": src, "title": title or sid[:8], "created": created,
+                   "updated": updated, "models": models, "messages": messages}
+        except Exception:
+            continue
+
+def _panel_chats(seen):
+    for user in vscode_user_dirs():
+        patterns = [
+            os.path.join(user, "workspaceStorage", "*", "chatSessions", "*"),
+            os.path.join(user, "workspaceStorage", "no-workspace", "chatSessions", "*"),
+            os.path.join(user, "globalStorage", "emptyWindowChatSessions", "*"),
+            os.path.join(user, "globalStorage", "transferredChatSessions", "*"),
+        ]
+        files = []
+        for pat in patterns:
+            files.extend(glob.glob(pat))
+        for path in files:
+            if not os.path.isfile(path):
+                continue
+            if not path.endswith((".jsonl", ".json")):
+                continue
+            try:
+                session = _load_session_file(path)
+                if not isinstance(session, dict):
+                    continue
+                sid = session.get("sessionId") or os.path.splitext(os.path.basename(path))[0]
+                if not sid or sid in seen:
+                    continue
+                messages, models, title, created, updated = _panel_messages(session)
+                if not messages:
+                    continue
+                seen.add(sid)
+                src = _workspace_folder(path)
+                yield {"harness": "vscode", "id": sid, "project": _vscode_project(src),
+                       "source_path": src, "title": title or sid[:8], "created": created,
+                       "updated": updated, "models": models, "messages": messages}
+            except Exception:
+                continue
+
+def vscode_chats():
+    """VS Code Copilot chats.
+
+    Agent sessions (the chat panel's agent mode, including Copilot CLI hosted inside
+    VS Code) are an event log at ~/.copilot/session-state/<id>/events.jsonl, tagged
+    client_name: vscode-agent-host in workspace.yaml. Classic panel transcripts, when
+    the session actually has requests, live in User/.../chatSessions/*.jsonl (a
+    snapshot-plus-patch log) and emptyWindowChatSessions/."""
+    seen = set()
+    try:
+        for c in _copilot_agent_chats(seen):
+            yield c
+    except Exception:
+        pass
+    try:
+        for c in _panel_chats(seen):
+            yield c
+    except Exception:
+        pass
+
 # ------------------------------------------------------------- ANTIGRAVITY ---
 
 def antigravity_chats():
@@ -856,7 +1364,8 @@ def antigravity_chats():
 # --------------------------------------------------------------- orchestrate -
 
 ADAPTERS = [cursor_chats, claude_code_chats, opencode_chats, pi_chats,
-            codex_chats, gemini_chats, cursor_agent_chats, antigravity_chats]
+            codex_chats, gemini_chats, cursor_agent_chats, vscode_chats,
+            antigravity_chats]
 
 FM_RE = re.compile(r"^(\w+):\s*(.*)$")
 

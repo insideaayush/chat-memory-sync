@@ -43,6 +43,7 @@ automatically. Copy the snippet below into the relevant file:
 | Codex | `AGENTS.md` |
 | Gemini CLI | `GEMINI.md` |
 | Pi | `AGENTS.md` |
+| VS Code (Copilot) | `.github/copilot-instructions.md` or `AGENTS.md` |
 | Generic | `AGENTS.md` |
 
 ### Snippet

@@ -18,7 +18,7 @@ PROTOCOL = "2025-06-18"
 TOOLS = [
     {
         "name": "recall",
-        "description": ("Search the user's past AI coding chats (across Cursor, Claude Code, "
+        "description": ("Search the user's past AI coding chats (across Cursor, VS Code, Claude Code, "
                         "Codex, Gemini, etc.) for relevant prior context. Returns ranked matches "
                         "with title, project, date and a snippet, plus a 'path' to fetch the full "
                         "chat via get_chat. Use before implementing or debugging a feature to reuse "
@@ -28,7 +28,7 @@ TOOLS = [
             "properties": {
                 "query": {"type": "string", "description": "search keywords"},
                 "project": {"type": "string", "description": "scope to a project (repo name); omit to search all"},
-                "harness": {"type": "string", "description": "filter by tool: cursor|cursor-agent|claude-code|opencode|pi|codex|gemini"},
+                "harness": {"type": "string", "description": "filter by tool: cursor|cursor-agent|claude-code|opencode|pi|codex|gemini|vscode"},
                 "since": {"type": "string", "description": "lower bound date, YYYY-MM or YYYY-MM-DD"},
                 "limit": {"type": "integer", "description": "max results (default 8)"},
             },
